@@ -56,6 +56,15 @@ export function resolveAssetUrl(rawUrl) {
 }
 
 export function getErrorMessage(error, fallback = 'Something went wrong. Please try again.') {
+  if (
+    !error?.response &&
+    typeof window !== 'undefined' &&
+    !['localhost', '127.0.0.1'].includes(window.location.hostname) &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(API_BASE_URL)
+  ) {
+    return 'Frontend is calling localhost:5000 from a deployed domain. Set VITE_API_URL in your Vercel Frontend Environment Variables to your deployed backend URL (e.g. https://your-backend.vercel.app/api) and redeploy.';
+  }
+
   return (
     error?.response?.data?.message ||
     error?.message ||
