@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { io } from 'socket.io-client';
-import api, { SERVER_ORIGIN } from '../api/axios.js';
+import api from '../api/axios.js';
 
-const SOCKET_URL = (import.meta.env.VITE_SOCKET_URL || SERVER_ORIGIN).replace(/\/+$/, '');
 const POLL_INTERVAL_MS = 5000;
 
 export function useRealtimeUpdates({ token, user, onDataSync }) {
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [socketConnected, setSocketConnected] = useState(false);
   const [toasts, setToasts] = useState([]);
 
   const onDataSyncRef = useRef(onDataSync);
   onDataSyncRef.current = onDataSync;
+
+  const knownIdsRef = useRef(new Set());
+  const initializedRef = useRef(false);
+  const inFlightRef = useRef(false);
 
   const pushToast = useCallback((toast) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -29,17 +30,47 @@ export function useRealtimeUpdates({ token, user, onDataSync }) {
   }, []);
 
   const fetchNotifications = useCallback(async () => {
-    if (!token) return;
+    if (!token || inFlightRef.current) return false;
+    inFlightRef.current = true;
     try {
       const { data } = await api.get('/notifications');
       if (data?.success) {
-        setNotifications(data.notifications || []);
+        const list = data.notifications || [];
+        setNotifications(list);
         setUnreadCount(data.unreadCount || 0);
+
+        if (!initializedRef.current) {
+          knownIdsRef.current = new Set(list.map((item) => item._id));
+          initializedRef.current = true;
+        } else {
+          const newlyArrivedUnread = list.filter(
+            (item) => !item.isRead && !knownIdsRef.current.has(item._id)
+          );
+
+          for (const item of list) {
+            knownIdsRef.current.add(item._id);
+          }
+
+          if (newlyArrivedUnread.length > 0) {
+            for (const notif of newlyArrivedUnread.slice(0, 2)) {
+              pushToast({
+                type: notif.type || 'status',
+                title: notif.title || 'New Notification',
+                message: notif.message || '',
+              });
+            }
+            return true;
+          }
+        }
       }
+      return false;
     } catch {
       // Quietly ignore transient background poll errors
+      return false;
+    } finally {
+      inFlightRef.current = false;
     }
-  }, [token]);
+  }, [token, pushToast]);
 
   const markAsRead = useCallback(async (notificationId) => {
     try {
@@ -67,94 +98,23 @@ export function useRealtimeUpdates({ token, user, onDataSync }) {
     }
   }, []);
 
-  // Socket.IO connection
+  // Smart Polling: polls /api/notifications every 5s ONLY when tab is active/visible
+  // Triggers toast alerts for newly arrived unread notifications and syncs dashboard data
   useEffect(() => {
     if (!token || !user?._id) {
-      setSocketConnected(false);
+      knownIdsRef.current = new Set();
+      initializedRef.current = false;
+      setNotifications([]);
+      setUnreadCount(0);
       return undefined;
     }
 
-    const socket = io(SOCKET_URL, {
-      auth: { token },
-      transports: ['websocket', 'polling'],
-      reconnectionAttempts: 5,
-      reconnectionDelay: 2000,
-    });
-
-    socket.on('connect', () => {
-      setSocketConnected(true);
-    });
-
-    socket.on('disconnect', () => {
-      setSocketConnected(false);
-    });
-
-    socket.on('connect_error', () => {
-      setSocketConnected(false);
-    });
-
-    socket.on('new_job_alert', (payload) => {
-      pushToast({
-        type: 'job',
-        title: `New Job Alert · ${payload.trackingNumber || ''}`,
-        message: `${payload.serviceTitle || 'Service'} requested by ${payload.customerName || 'Customer'} for ${payload.slotDate} at ${payload.slotTime}.`,
-      });
-      fetchNotifications();
-      onDataSyncRef.current?.();
-    });
-
-    socket.on('booking_status_updated', (payload) => {
-      const statusLabel = payload.status
-        ? `Status: ${payload.status}`
-        : payload.paymentStatus
-          ? `Payment: ${payload.paymentStatus}`
-          : 'Updated';
-      pushToast({
-        type: 'status',
-        title: `Booking ${payload.trackingNumber || ''} Updated`,
-        message: `${statusLabel}${payload.note ? ` — ${payload.note}` : ''}`,
-      });
-      fetchNotifications();
-      onDataSyncRef.current?.();
-    });
-
-    socket.on('notification:new', (notification) => {
-      setNotifications((prev) => {
-        if (prev.some((item) => item._id === notification._id)) {
-          return prev;
-        }
-        return [notification, ...prev];
-      });
-      setUnreadCount((prev) => prev + 1);
-    });
-
-    socket.on('provider_onboarding_submitted', (payload) => {
-      pushToast({
-        type: 'verification',
-        title: 'Provider Onboarding Submitted',
-        message: `${payload.name} (${payload.category}) submitted documents for review.`,
-      });
-      fetchNotifications();
-      onDataSyncRef.current?.();
-    });
-
-    return () => {
-      socket.disconnect();
-      setSocketConnected(false);
-    };
-  }, [token, user?._id, fetchNotifications, pushToast]);
-
-  // Smart Polling: every 5s ONLY while tab is visible (seamless Vercel fallback)
-  useEffect(() => {
-    if (!token) return undefined;
-
-    fetchNotifications();
-
     let timerId = null;
 
-    const runPollTick = () => {
-      if (document.visibilityState === 'visible') {
-        fetchNotifications();
+    const runPollTick = async (forceDataSync = false) => {
+      if (document.visibilityState !== 'visible') return;
+      const hasNew = await fetchNotifications();
+      if (forceDataSync || hasNew) {
         onDataSyncRef.current?.();
       }
     };
@@ -162,13 +122,15 @@ export function useRealtimeUpdates({ token, user, onDataSync }) {
     const startPolling = () => {
       if (timerId) clearInterval(timerId);
       if (document.visibilityState === 'visible') {
-        timerId = setInterval(runPollTick, POLL_INTERVAL_MS);
+        timerId = setInterval(() => {
+          runPollTick(true);
+        }, POLL_INTERVAL_MS);
       }
     };
 
-    const handleVisibilityChange = () => {
+    const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        runPollTick();
+        runPollTick(true);
         startPolling();
       } else if (timerId) {
         clearInterval(timerId);
@@ -176,19 +138,23 @@ export function useRealtimeUpdates({ token, user, onDataSync }) {
       }
     };
 
+    runPollTick(false);
     startPolling();
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
 
     return () => {
       if (timerId) clearInterval(timerId);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
     };
-  }, [token, fetchNotifications]);
+  }, [token, user?._id, fetchNotifications]);
 
   return {
     notifications,
     unreadCount,
-    socketConnected,
+    socketConnected: false,
     toasts,
     dismissToast,
     pushToast,
