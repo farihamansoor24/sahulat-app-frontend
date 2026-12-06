@@ -4,6 +4,7 @@ import {
   Banknote,
   CalendarRange,
   Check,
+  Database,
   Download,
   ExternalLink,
   Search,
@@ -37,6 +38,7 @@ export default function AdminDashboard({ activeTab, syncVersion }) {
   const [actionLoadingId, setActionLoadingId] = useState(null);
   const [expandedBookingId, setExpandedBookingId] = useState(null);
   const [exportingCsv, setExportingCsv] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
   const [banner, setBanner] = useState({ type: '', text: '' });
 
   // Pagination states
@@ -196,6 +198,23 @@ export default function AdminDashboard({ activeTab, syncVersion }) {
     }
   };
 
+  const handleSeedDemoData = async () => {
+    setSeedingDemo(true);
+    setBanner({ type: '', text: '' });
+    try {
+      const { data } = await api.post('/admin/seed');
+      setBanner({
+        type: 'success',
+        text: data?.message || 'Sample marketplace data loaded successfully.',
+      });
+      await loadAdminData();
+    } catch (err) {
+      setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to load sample data.') });
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
+
   if (activeTab === 'faqs') {
     return (
       <div ref={containerRef}>
@@ -221,6 +240,35 @@ export default function AdminDashboard({ activeTab, syncVersion }) {
             className="text-xs font-semibold underline shrink-0"
           >
             Dismiss
+          </button>
+        </div>
+      )}
+
+      {!loading && (!overview || summary.totalServices === 0 || summary.totalBookings === 0) && (
+        <div className="gsap-card bg-white rounded-2xl border border-[#DCE6F0] p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#EAF4EE] text-[#1E7A3E] flex items-center justify-center shrink-0">
+              <Database className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-sm sm:text-base font-bold text-[#14263A]">
+                Initialize Sample Marketplace Data
+              </h2>
+              <p className="text-xs text-[#475569] mt-0.5">
+                Load Sahulat Home &amp; Health services, verified &amp; pending providers, sample
+                bookings, wallet ledger entries, and Policies &amp; FAQ items without removing your
+                existing accounts.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleSeedDemoData}
+            disabled={seedingDemo}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1E7A3E] hover:bg-[#2E8B57] text-white text-xs font-semibold transition-colors disabled:opacity-50 shrink-0 whitespace-nowrap"
+          >
+            <Database className="w-4 h-4" />
+            {seedingDemo ? 'Loading Sample Data...' : 'Load Sample Data'}
           </button>
         </div>
       )}
@@ -502,6 +550,16 @@ export default function AdminDashboard({ activeTab, syncVersion }) {
                 placeholder="Area filter..."
                 className="px-3 py-2 text-xs rounded-xl border border-[#DCE6F0] bg-[#F4F8FB] focus:outline-none focus:border-[#2B6CB0]"
               />
+
+              <button
+                type="button"
+                onClick={handleSeedDemoData}
+                disabled={seedingDemo}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#1E7A3E] text-[#1E7A3E] hover:bg-[#EAF4EE] text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <Database className="w-3.5 h-3.5" />
+                {seedingDemo ? 'Seeding...' : 'Load Sample Data'}
+              </button>
 
               <button
                 type="button"
